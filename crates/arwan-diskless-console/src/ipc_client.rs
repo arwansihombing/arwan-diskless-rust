@@ -205,6 +205,13 @@ pub fn fetch_images() -> Result<Vec<ImageInfo>, String> {
     }
 }
 
+pub fn set_active_image(image_id: String) -> Result<Vec<ImageInfo>, String> {
+    match send_command(IpcCommand::SetActiveImage { image_id })?.payload {
+        Some(IpcPayload::Images(imgs)) => Ok(imgs),
+        _ => Err("Invalid SetActiveImage payload".to_string()),
+    }
+}
+
 pub fn fetch_drivers() -> Result<(Vec<DriverInfInfo>, Vec<DetectedHardwareDevice>), String> {
     let infs = match send_command(IpcCommand::ListDrivers)?.payload {
         Some(IpcPayload::Drivers(d)) => d,

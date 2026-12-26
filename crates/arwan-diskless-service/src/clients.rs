@@ -58,6 +58,13 @@ impl RegistryStore {
         save_json(IMAGES_FILE, &self.images)
     }
 
+    /// Sets `image_id` as the single active master image (mutually exclusive) and persists to `IMAGES_FILE`.
+    pub fn set_active_image(&mut self, image_id: &str) -> Result<Vec<ImageInfo>, String> {
+        set_active_image_in_slice(&mut self.images, image_id)?;
+        self.save_images()?;
+        Ok(self.images.clone())
+    }
+
     pub fn register_uploaded_image(
         &mut self,
         image_id: &str,
@@ -302,4 +309,61 @@ pub fn send_wake_on_lan(mac: &str) -> Result<(), String> {
     sock.send_to(&magic, "255.255.255.255:9")
         .map_err(|e| format!("Gagal kirim magic packet WoL: {}", e))?;
     Ok(())
+}
+
+pub fn set_active_image_in_slice(images: &mut [ImageInfo], image_id: &str) -> Result<(), String> {
+    if !images.iter().any(|img| img.id == image_id) {
+        return Err(format!("Image '{}' not found in images.json", image_id));
+    }
+    for img in images.iter_mut() {
+        img.active = img.id == image_id;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_active_image_is_mutually_exclusive_and_persists() {
+        let tmp = std::env::temp_dir().join(format!("arwan-images-active-{}.json", std::process::id()));
+        let _ = fs::remove_file(&tmp);
+
+        let mut images = vec![
+            ImageInfo {
+                id: "win11-base".to_string(),
+                name: "Windows 11 Base".to_string(),
+                file_path: r"G:\images\win11-base.raw".to_string(),
+                size_bytes: 60 * 1024 * 1024 * 1024,
+                active: true,
+                published_at: "2026-12-27 00:00:00".to_string(),
+                os_family: "Windows 11".to_string(),
+                restore_points: Vec::new(),
+            },
+            ImageInfo {
+                id: "win10-legacy".to_string(),
+                name: "Windows 10 Legacy".to_string(),
+                file_path: r"G:\images\win10-legacy.raw".to_string(),
+                size_bytes: 40 * 1024 * 1024 * 1024,
+                active: false,
+                published_at: "2026-12-27 00:00:00".to_string(),
+                os_family: "Windows 10".to_string(),
+                restore_points: Vec::new(),
+            },
+        ];
+
+        set_active_image_in_slice(&mut images, "win10-legacy").unwrap();
+        let json = serde_json::to_string_pretty(&images).unwrap();
+        fs::write(&tmp, &json).unwrap();
+
+        let reloaded: Vec<ImageInfo> =
+            serde_json::from_str(&fs::read_to_string(&tmp).unwrap()).unwrap();
+        assert_eq!(reloaded.iter().filter(|i| i.active).count(), 1);
+        assert!(!reloaded[0].active);
+        assert!(reloaded[1].active);
+
+        assert!(set_active_image_in_slice(&mut images, "does-not-exist").is_err());
+        let _ = fs::remove_file(&tmp);
+    }
 }
