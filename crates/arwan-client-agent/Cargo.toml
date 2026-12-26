@@ -1,0 +1,17 @@
+[package]
+name = "arwan-client-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "arwan-client-agent"
+path = "src/main.rs"
+
+[dependencies]
+arwan-shared.workspace = true
+eframe.workspace = true
+if-addrs.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true

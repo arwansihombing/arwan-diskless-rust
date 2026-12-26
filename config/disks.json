@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "dry_run_only": true,
+  "last_updated": "2026-12-27",
+  "disks": [
+    {
+      "drive_letter": "C:",
+      "label": "Server OS",
+      "file_system": "NTFS",
+      "size_gb": 237.5,
+      "free_gb": 102.0,
+      "health_status": "Healthy",
+      "role": "unused",
+      "lun": null,
+      "notes": "Development workstation OS disk. Never modify or assign client roles here during development."
+    },
+    {
+      "drive_letter": "E:",
+      "label": "WD Purple 2TB",
+      "file_system": "NTFS",
+      "size_gb": 1863.0,
+      "free_gb": 1437.8,
+      "health_status": "Warning",
+      "role": "unused",
+      "lun": null,
+      "notes": "Suggested admin check (display only, never auto-run): chkdsk E: /scan"
+    },
+    {
+      "drive_letter": "F:",
+      "label": "Game SSD",
+      "file_system": "NTFS",
+      "size_gb": 953.7,
+      "free_gb": 143.3,
+      "health_status": "Healthy",
+      "role": "game_disk",
+      "lun": 2,
+      "notes": "UI planning state only; no physical disk changes executed on dev workstation."
+    },
+    {
+      "drive_letter": "G:",
+      "label": "Image",
+      "file_system": "NTFS",
+      "size_gb": 476.9,
+      "free_gb": 270.2,
+      "health_status": "Healthy",
+      "role": "master_image",
+      "lun": null,
+      "notes": "UI planning state only; assign a separate dedicated SSD for Write-back in production."
+    }
+  ]
+}
