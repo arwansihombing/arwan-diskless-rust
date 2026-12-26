@@ -1,0 +1,30 @@
+# Rust build outputs
+/target/
+target/
+
+# Release packaging output directory
+output/
+ArwanBuild/
+
+# Logs & runtime artifacts
+*.log
+*.pdb
+
+# Disk images & large local artifacts
+*.vhdx
+*.raw
+*.wim
+*.esd
+
+# Credentials, secrets, and tokens
+*.token
+*.key
+*.pem
+.env
+.env.*
+
+# Node / IDE folders
+node_modules/
+.vscode/
+.idea/
+*.swp
