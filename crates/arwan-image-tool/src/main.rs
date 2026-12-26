@@ -2,6 +2,7 @@
 //!
 //! Run without arguments for the desktop egui UI, or with `--self-check` for CLI verification.
 
+mod capture;
 mod dism;
 mod readiness;
 mod tweaker;
@@ -661,6 +662,19 @@ fn main() -> eframe::Result<()> {
             }
             Err(e) => {
                 eprintln!("ERROR: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if args.get(1).map(|s| s.as_str()) == Some("capture") {
+        match capture::run_capture_cli(&args[2..]) {
+            Ok(msg) => {
+                println!("{msg}");
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("{e}");
                 std::process::exit(1);
             }
         }

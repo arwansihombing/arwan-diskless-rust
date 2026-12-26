@@ -1263,14 +1263,36 @@ impl ConsoleApp {
                 ui.label("• Boot Live 60 Client (iSCSI LUN 0): biarkan master image tidak terkompresi di NVMe + aktifkan Master RAM Read Cache besar (menghindari beban CPU dekompresi saat boot storm).");
             });
         ui.add_space(8.0);
+        let has_active = self.images.iter().any(|i| i.active);
+        if !has_active {
+            egui::Frame::group(ui.style())
+                .fill(egui::Color32::from_rgb(65, 42, 18))
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 205, 86),
+                        "⚠ No active master image — clients will not boot. Click \"Set Active\" on the image to serve.",
+                    );
+                });
+            ui.add_space(8.0);
+        }
+
+        let mut pending_set_active: Option<String> = None;
         for img in &self.images {
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.strong(format!(
-                    "{} [{}] [{}]",
-                    img.name,
-                    img.os_family,
-                    if img.active { "ACTIVE" } else { "Available" }
-                ));
+                ui.horizontal(|ui| {
+                    ui.strong(format!("{} [{}]", img.name, img.os_family));
+                    if img.active {
+                        ui.colored_label(egui::Color32::from_rgb(76, 217, 100), "[Active]");
+                    } else {
+                        ui.label("[Available]");
+                    }
+                    ui.add_space(12.0);
+                    ui.add_enabled_ui(!img.active, |ui| {
+                        if ui.button("Set Active").clicked() {
+                            pending_set_active = Some(img.id.clone());
+                        }
+                    });
+                });
                 ui.label(format!("ID: {} | Path: {}", img.id, img.file_path));
                 ui.label(format!("Ukuran: {} MB | Publish: {}", img.size_bytes / (1024 * 1024), img.published_at));
                 for rp in &img.restore_points {
@@ -1278,6 +1300,25 @@ impl ConsoleApp {
                 }
             });
             ui.add_space(8.0);
+        }
+        if let Some(image_id) = pending_set_active {
+            let tx = self.ev_tx.clone();
+            let c = ctx.clone();
+            thread::spawn(move || {
+                match ipc_client::set_active_image(image_id.clone()) {
+                    Ok(imgs) => {
+                        let _ = tx.send(UiEvent::Images(Ok(imgs)));
+                        let _ = tx.send(UiEvent::ActionResult(Ok(format!(
+                            "Active master image set to '{}'. Restart ArwanDisklessService so iSCSI LUN 0 serves it.",
+                            image_id
+                        ))));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(UiEvent::ActionResult(Err(e)));
+                    }
+                }
+                c.request_repaint();
+            });
         }
     }
 

@@ -674,6 +674,7 @@ pub enum IpcCommand {
     },
     ExportClientsCsv,
     ListImages,
+    SetActiveImage { image_id: String },
     WakeClient { mac: String },
     ReportGameEvent(GameTelemetryEvent),
     ListGameEvents { max_items: usize },

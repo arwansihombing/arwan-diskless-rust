@@ -481,6 +481,22 @@ async fn dispatch_command(cmd: IpcCommand, state: &SharedState) -> IpcResponse {
             let reg = state.registry.read().await;
             IpcResponse::ok(IpcPayload::Images(reg.images.clone()))
         }
+        IpcCommand::SetActiveImage { image_id } => {
+            let mut reg = state.registry.write().await;
+            match reg.set_active_image(&image_id) {
+                Ok(updated) => {
+                    logger::info(
+                        &format!(
+                            "Active master image updated to '{}' (persisted to images.json). Restart iSCSI/service to serve the new LUN 0.",
+                            image_id
+                        ),
+                        state.echo_stdout,
+                    );
+                    IpcResponse::ok(IpcPayload::Images(updated))
+                }
+                Err(e) => IpcResponse::err(e),
+            }
+        }
         IpcCommand::WakeClient { mac } => match clients::send_wake_on_lan(&mac) {
             Ok(()) => {
                 logger::info(&format!("Wake-on-LAN magic packet dikirim ke {}", mac), state.echo_stdout);

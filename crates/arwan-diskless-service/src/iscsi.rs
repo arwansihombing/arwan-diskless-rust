@@ -10,7 +10,7 @@ use crate::logger;
 use crate::writeback::{
     MasterReadCache, SuperModeLock, VolatileWritebackVolume, WritebackMetrics, MASTER_CACHE_BLOCK,
 };
-use arwan_shared::ServerConfig;
+use arwan_shared::{ImageInfo, ServerConfig, IMAGES_FILE};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -164,8 +164,15 @@ fn encode_kv_params(pairs: &[(&str, String)]) -> Vec<u8> {
     out
 }
 
-/// Ensures master image directory, write-back directory, and a 64 MiB test master image exist.
-pub fn ensure_storage_layout(cfg: &ServerConfig) -> Result<PathBuf, String> {
+const ONE_GIB: u64 = 1024 * 1024 * 1024;
+
+/// Ensures required storage directories exist and resolves the LUN 0 master image
+/// strictly from `images.json` (with explicit dev-mode fallback when `ARWAN_DEV_MODE=1`).
+pub fn resolve_master_image(
+    cfg: &ServerConfig,
+    images_json_path: &Path,
+    dev_mode: bool,
+) -> Result<(PathBuf, &'static str, Vec<String>), String> {
     let images_dir = Path::new(&cfg.images_dir);
     let wb_dir = Path::new(&cfg.writeback_dir);
     let shared_dir = Path::new(&cfg.shared_folder_dir);
@@ -173,23 +180,82 @@ pub fn ensure_storage_layout(cfg: &ServerConfig) -> Result<PathBuf, String> {
     for d in [images_dir, wb_dir, shared_dir] {
         if !d.exists() {
             fs::create_dir_all(d)
-                .map_err(|e| format!("Gagal membuat direktori {}: {}", d.display(), e))?;
+                .map_err(|e| format!("Failed to create directory {}: {}", d.display(), e))?;
         }
     }
 
-    let test_img = images_dir.join("arwan-master-test.raw");
-    if !test_img.exists() {
-        let f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&test_img)
-            .map_err(|e| format!("Gagal membuat master test image: {}", e))?;
-        f.set_len(DEFAULT_TEST_IMAGE_MB * 1024 * 1024)
-            .map_err(|e| format!("Gagal set ukuran master test image: {}", e))?;
+    let mut warnings = Vec::new();
+    let active_entry: Option<ImageInfo> = if images_json_path.is_file() {
+        fs::read_to_string(images_json_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<ImageInfo>>(&raw).ok())
+            .and_then(|list| list.into_iter().find(|img| img.active))
+    } else {
+        None
+    };
+
+    if let Some(img) = active_entry {
+        let path = PathBuf::from(&img.file_path);
+        if !path.is_file() {
+            return Err(format!("[ERROR] Active image not found: {}", path.display()));
+        }
+
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "wim" || ext == "vhdx" {
+            return Err(
+                "[ERROR] Active image must be flat .raw. Convert first (see runbook 'Master image format')."
+                    .to_string(),
+            );
+        }
+
+        let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if size_bytes < ONE_GIB {
+            warnings.push(
+                "[WARN] Active image < 1 GB (possible test file). Verify in Console -> Images."
+                    .to_string(),
+            );
+        }
+
+        return Ok((path, "images.json", warnings));
     }
 
-    Ok(test_img)
+    if dev_mode {
+        let test_img = images_dir.join("arwan-master-test.raw");
+        if !test_img.exists() {
+            let f = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&test_img)
+                .map_err(|e| format!("Failed to create master test image: {}", e))?;
+            f.set_len(DEFAULT_TEST_IMAGE_MB * 1024 * 1024)
+                .map_err(|e| format!("Failed to size master test image: {}", e))?;
+        }
+        warnings.push(
+            "[WARN] No active image in images.json; ARWAN_DEV_MODE=1 fallback to arwan-master-test.raw."
+                .to_string(),
+        );
+        return Ok((test_img, "fallback", warnings));
+    }
+
+    Err(
+        "[CRITICAL] No active master image. Set one in Console -> Images -> Set Active."
+            .to_string(),
+    )
+}
+
+#[allow(dead_code)]
+pub fn ensure_storage_layout(cfg: &ServerConfig) -> Result<PathBuf, String> {
+    let dev_mode = std::env::var("ARWAN_DEV_MODE")
+        .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let (path, _source, _warnings) =
+        resolve_master_image(cfg, Path::new(IMAGES_FILE), dev_mode)?;
+    Ok(path)
 }
 
 enum LunStorage {
@@ -1034,7 +1100,28 @@ pub async fn run_iscsi_server(
     mut shutdown_rx: watch::Receiver<bool>,
     echo_stdout: bool,
 ) -> Result<(), String> {
-    let master_image_path = ensure_storage_layout(&config)?;
+    let dev_mode = std::env::var("ARWAN_DEV_MODE")
+        .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let (master_image_path, master_source, resolve_warnings) =
+        resolve_master_image(&config, Path::new(IMAGES_FILE), dev_mode).map_err(|err| {
+            logger::error(&err, echo_stdout);
+            err
+        })?;
+    for w in &resolve_warnings {
+        logger::warn(w, echo_stdout);
+    }
+    let master_size_bytes = fs::metadata(&master_image_path).map(|m| m.len()).unwrap_or(0);
+    logger::info(
+        &format!(
+            "[INFO] iSCSI LUN 0 serving: {} (size={}, source={})",
+            master_image_path.display(),
+            master_size_bytes,
+            master_source
+        ),
+        echo_stdout,
+    );
+
     let default_iqn = format!("{}:target-main", config.iscsi_iqn_base);
     let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, config.iscsi_port);
 
@@ -1117,7 +1204,8 @@ mod tests {
             writeback_size_mb: 16,
             ..Default::default()
         };
-        let master = ensure_storage_layout(&cfg).unwrap();
+        let (master, _, _) =
+            resolve_master_image(&cfg, &tmp.join("empty-images.json"), true).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let wb_metrics = Arc::new(WritebackMetrics::default());
@@ -1230,6 +1318,94 @@ mod tests {
         assert_eq!(lo_resp.opcode, OP_LOGOUT_RESP);
 
         let _ = srv.await;
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn write_images_fixture(path: &Path, items: Vec<ImageInfo>) {
+        fs::write(path, serde_json::to_string(&items).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn resolve_master_image_handles_all_cases() {
+        let tmp = std::env::temp_dir().join(format!("arwan-iscsi-resolve-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let cfg = ServerConfig {
+            images_dir: tmp.join("images").to_str().unwrap().to_string(),
+            writeback_dir: tmp.join("wb").to_str().unwrap().to_string(),
+            shared_folder_dir: tmp.join("shared").to_str().unwrap().to_string(),
+            ..Default::default()
+        };
+        fs::create_dir_all(&cfg.images_dir).unwrap();
+        let images_json = tmp.join("images.json");
+
+        // (a) Active .raw set -> used with source="images.json" (warns if < 1 GB)
+        let active_raw = tmp.join("images").join("win11.raw");
+        fs::write(&active_raw, vec![0u8; 4096]).unwrap();
+        write_images_fixture(
+            &images_json,
+            vec![ImageInfo {
+                id: "win11".to_string(),
+                name: "Win11".to_string(),
+                file_path: active_raw.display().to_string(),
+                size_bytes: 4096,
+                active: true,
+                published_at: "2026-12-27".to_string(),
+                os_family: "Windows 11".to_string(),
+                restore_points: Vec::new(),
+            }],
+        );
+        let (p, src, warns) = resolve_master_image(&cfg, &images_json, false).unwrap();
+        assert_eq!(p, active_raw);
+        assert_eq!(src, "images.json");
+        assert!(warns.iter().any(|w| w.contains("< 1 GB")));
+
+        // (b) No active + dev mode -> fallback + WARN
+        write_images_fixture(&images_json, vec![]);
+        let (p_fb, src_fb, warns_fb) = resolve_master_image(&cfg, &images_json, true).unwrap();
+        assert!(p_fb.ends_with("arwan-master-test.raw"));
+        assert_eq!(src_fb, "fallback");
+        assert!(warns_fb.iter().any(|w| w.contains("[WARN]")));
+
+        // (c) No active + prod mode -> refuse [CRITICAL]
+        let err_c = resolve_master_image(&cfg, &images_json, false).unwrap_err();
+        assert!(err_c.contains("[CRITICAL]"));
+
+        // (d) .wim active -> refuse
+        let active_wim = tmp.join("images").join("win11.wim");
+        fs::write(&active_wim, vec![0u8; 1024]).unwrap();
+        write_images_fixture(
+            &images_json,
+            vec![ImageInfo {
+                id: "wim".to_string(),
+                name: "Win11 WIM".to_string(),
+                file_path: active_wim.display().to_string(),
+                size_bytes: 1024,
+                active: true,
+                published_at: "2026-12-27".to_string(),
+                os_family: "Windows 11".to_string(),
+                restore_points: Vec::new(),
+            }],
+        );
+        let err_d = resolve_master_image(&cfg, &images_json, false).unwrap_err();
+        assert!(err_d.contains("flat .raw"));
+
+        // (e) Missing file -> refuse
+        write_images_fixture(
+            &images_json,
+            vec![ImageInfo {
+                id: "missing".to_string(),
+                name: "Missing".to_string(),
+                file_path: tmp.join("images").join("nope.raw").display().to_string(),
+                size_bytes: 1024,
+                active: true,
+                published_at: "2026-12-27".to_string(),
+                os_family: "Windows 11".to_string(),
+                restore_points: Vec::new(),
+            }],
+        );
+        let err_e = resolve_master_image(&cfg, &images_json, false).unwrap_err();
+        assert!(err_e.contains("not found"));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }
